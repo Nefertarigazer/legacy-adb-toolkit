@@ -1,111 +1,127 @@
-# adbkit — 通用 ADB 诊断、传输与安装工具包
+# adbkit — Reliable ADB diagnostics, transfer, and install toolkit
 
-`adbkit` 是面向老 Android 设备与日常多设备调试的通用 ADB 工具包，沉淀自老旧投影仪/电视盒子的实际调试经验，保留经过真机验证的关键机制：
+English | [简体中文](README.zh-CN.md)
 
-- 每次调用只选定并维护 **一个 ADB 传输**；
-- 可选持久心跳 shell，尽量避免设备端空闲回收导致会话断开；
-- 仅在真实传输失败时自动重连；
-- 分块 `exec-in` 写入 + 设备端大小/哈希校验，适配旧 Android ROM 上 `adb push` 大文件不稳的问题；
-- APK 安装前后校验（包名、`codePath/base.apk` MD5、`lastUpdateTime`），可选的签名/机型/大小门禁；
-- 纯 Python 标准库实现，无第三方依赖，Windows / Linux / macOS 均可用。
+`adbkit` is a general-purpose ADB toolkit for legacy Android devices and everyday multi-device debugging. It comes from practical work debugging old projectors and TV boxes, and keeps the mechanisms that held up on real hardware:
 
-它不绑定任何特定设备型号、应用包名、IP 或签名；这些通过命令行参数或本地 profile 提供。
+- One ADB transport selected and maintained per invocation
+- Optional persistent heartbeat shell to reduce session drops from idle cleanup on the device
+- Automatic reconnect only on real transport failures
+- Chunked `exec-in` writes with remote size/hash verification, designed for old Android ROMs where large `adb push` operations are unstable
+- Pre/post-install APK checks (package name, `codePath/base.apk` MD5, `lastUpdateTime`) with optional signer/model/size gates
+- Pure Python standard library, no third-party dependencies, works on Windows / Linux / macOS
 
-## 环境要求
+It does not hardcode any device model, package name, IP, or signer; provide them through CLI arguments or a local profile.
 
-- Python 3.8+（Windows 上用 `python` 或 `py`，不要用 WindowsApps 的 `python3` 别名）
-- Android `adb`（platform-tools）
-- 可选：Android build-tools 中的 `aapt`/`aapt2`、`apksigner`（用于 APK 信息解析与签名校验）
+## Use cases
 
-查找顺序：
+- Debugging Android projectors, TVs, and TV boxes, especially older models whose vendor ROMs have unstable `adb push`, missing shell utilities or hash applets, no usable USB data port, or hidden/disabled ADB.
+- Reliable file push/pull, in-place config writes, screenshots, logcat capture, device health snapshots, and guarded APK installs on legacy devices.
+- Giving another AI agent or script a consistent workflow with a JSON envelope, structured errors, and `AGENTS.md` / `SKILL.md`.
+- Ordinary Android phones/tablets and newer devices through standard ADB commands.
 
-- `adb`：`--adb` → `ADBKIT_ADB` → `ADB` → `ANDROID_HOME`/`ANDROID_SDK_ROOT` 下 `platform-tools` → `PATH` → 常见 SDK 安装路径
-- `aapt`/`apksigner`：`--aapt`/`--apksigner` → `ADBKIT_AAPT`/`ADBKIT_APKSIGNER` → SDK `build-tools` 各版本 → `PATH`
+## Device support and tested versions
 
-## 快速开始
+- **Primary target: legacy Android devices and old vendor ROMs.** Real-device verification in this project has been done on an Android 5.1 (API 22) projector, covering `status`, `shell`, `logcat`, `metrics`, `screenshot`, `write`, chunked `push` with verification, verified `pull`, and a guarded `install --dry-run`.
+- **Legacy handling built in:** automatic fallback from native `adb push` to chunked `adb exec-in` when large pushes fail; size verification via `ls -l` plus `md5sum`/`md5` without requiring `sha256sum`; install verification using `codePath/base.apk` MD5 / `lastUpdateTime`; shell quoting and command checks suitable for old ROMs.
+- **Newer devices (Android 11+ and others):** core commands (`status`, `shell`, `logcat`, `screenshot`, `metrics`, `push`, `pull`, `write`, `install`) use standard ADB interfaces and are expected to work; native `adb push`/`pull` is preferred. Android 11+ wireless debugging is supported through `pair` followed by `connect` on the random debug port. **Not yet verified on physical modern hardware in this project:** the `pair` flow is covered by unit tests only, and behavior can vary on modern vendor ROMs. On non-root modern devices, `/data/app/.../base.apk` may not be readable by `shell`, so install verification may fall back to `Success` + `dumpsys package` + `lastUpdateTime`.
+- **Not verified:** Android versions older than 5.1 (API 22) have not been tested on real hardware; devices with unusual shells or missing `sh`/`ls`/hash tools may only get reduced verification.
+
+## Requirements
+
+- Python 3.8+ (on Windows use `python` or `py`, not the WindowsApps `python3` alias)
+- Android `adb` (platform-tools)
+- Optional: `aapt`/`aapt2` and `apksigner` from Android build-tools (for APK inspection and signer verification)
+
+Lookup order:
+
+- `adb`: `--adb` → `ADBKIT_ADB` → `ADB` → `platform-tools` under `ANDROID_HOME`/`ANDROID_SDK_ROOT` → `PATH` → common SDK install locations
+- `aapt`/`apksigner`: `--aapt`/`--apksigner` → `ADBKIT_AAPT`/`ADBKIT_APKSIGNER` → SDK `build-tools` versions → `PATH`
+
+## Quick start
 
 ```powershell
-# 查看设备（等价 adb devices -l，毫秒级，不扫网段）
+# List devices (equivalent to adb devices -l, milliseconds, no network scan)
 python adbkit.py devices --json
 
-# 快速发现：已连接设备 + adb mdns services + 本机 ARP/邻居缓存（不扫描端口）
+# Fast discovery: connected devices + adb mdns services + local ARP/neighbor cache (no port scan)
 python adbkit.py discover --json
 
-# 设备概览 / 某个包的信息
+# Device overview / info for one package
 python adbkit.py --serial 192.168.1.50:5555 status --json
 python adbkit.py --serial 192.168.1.50:5555 status --package com.example.app --json
 
-# 网络设备连接 / 断开（单次操作）
+# Connect / disconnect a network device (one-off operations)
 python adbkit.py connect 192.168.1.50:5555 --json
 python adbkit.py disconnect 192.168.1.50:5555 --json
 
-# Android 11+ 无线调试：先用配对码配对，再 connect 到无线调试页显示的调试端口
+# Android 11+ wireless debugging: pair with the pairing code, then connect to the debug port shown on the Wireless debugging screen
 python adbkit.py pair 192.168.1.50:37123 --code 123456 --json
 python adbkit.py connect 192.168.1.50:5555 --json
 
-# 执行设备 shell（命令含空格/操作符时请整体加引号）
+# Run a device shell command (quote the whole command when it contains spaces/operators)
 python adbkit.py --serial 192.168.1.50:5555 shell "getprop ro.product.model" --json
 
-# 健康指标
+# Health metrics
 python adbkit.py --serial 192.168.1.50:5555 metrics --json
 
-# 截图（PNG；自动尝试 remote-png，再尝试 exec-out）
+# Screenshot (PNG; tries remote-png first, then exec-out)
 python adbkit.py --serial 192.168.1.50:5555 screenshot .\shot.png --json
 
-# logcat 快照或定时采样；--grep 是宿主机侧正则
+# logcat snapshot or timed sample; --grep is a host-side regex
 python adbkit.py --serial 192.168.1.50:5555 logcat --grep "ActivityManager|AndroidRuntime" --max-lines 200 --out .\logcat.txt --json
 python adbkit.py --serial 192.168.1.50:5555 logcat --duration 3 --grep "ActivityManager" --max-lines 20 --json
 
-# 校验传输
+# Verified transfers
 python adbkit.py --serial 192.168.1.50:5555 push .\local.bin /data/local/tmp/local.bin --transfer-mode auto --json
 python adbkit.py --serial 192.168.1.50:5555 pull /data/local/tmp/local.bin .\pulled.bin --verify-hash --json
 python adbkit.py --serial 192.168.1.50:5555 write /data/local/tmp/cfg.ini --content "key=value" --json
 python adbkit.py --serial 192.168.1.50:5555 write /data/local/tmp/cfg.bin --file .\local.bin --json
 
-# 安装（先 dry-run 检查）
+# Install (run --dry-run first)
 python adbkit.py --serial 192.168.1.50:5555 install .\app.apk --package com.example.app --require-model ExampleTV --dry-run --json
 python adbkit.py --serial 192.168.1.50:5555 install .\app.apk --package com.example.app --require-signer <SHA256> --require-model ExampleTV --forbid-debug --json
 ```
 
-在 Linux/macOS 上把 `python` 换成 `python3` 即可。
+On Linux/macOS, use `python3` instead of `python`.
 
-## 命令说明
+## Command reference
 
-### 会话与设备选择
+### Sessions and device selection
 
-每个命令只维护一个目标。目标来源优先级：
+Each command serves one target. Target source priority:
 
-1. `--serial`（USB serial、`host:port` 或模拟器 serial）
-2. `--ip` + `--port`（port 默认 5555）
-3. `--profile NAME`（或环境变量 `ADBKIT_DEFAULT_PROFILE`）
-4. 未指定时，仅当 `adb devices` 恰好有一个设备才自动选中；多个设备会报 `multiple_devices`
+1. `--serial` (USB serial, `host:port`, or emulator serial)
+2. `--ip` + `--port` (port defaults to 5555)
+3. `--profile NAME` (or environment variable `ADBKIT_DEFAULT_PROFILE`)
+4. If none is given, auto-select only when `adb devices` has exactly one device; multiple devices fail with `multiple_devices`
 
-设备发现：
+Device discovery:
 
-- `devices`：只执行 `adb devices -l`，读取 adb server 已维护的连接列表，毫秒级返回，**不会做网络扫描**。
-- `discover`：快速本地发现，结果包含 `connected`（已连接设备）、`mdns` / `mdns_status`（`adb mdns services`）、`lan_neighbors` / `lan_status`（操作系统 ARP/邻居缓存，例如 Windows `arp -a`、Linux `ip neigh`、macOS `arp -an`，只读本机缓存，**不向局域网发包扫描**）、`next_steps`（没有发现时的下一步提示）。`--no-mdns` / `--no-lan` 可跳过对应部分。
-- `pair TARGET --code CODE`：调用 `adb pair` 配对 Android 11+ 无线调试（需 adb >= 30）。配对端口和之后 `connect` 的调试端口通常不同，且重启/切换 Wi-Fi 后可能变化。
-- 找不到设备、或设备没开 ADB / ADB 被隐藏时，按 [DEVICE-SETUP.md](DEVICE-SETUP.md) 的排查顺序处理；不要扫描网段猜 IP。
+- `devices`: runs only `adb devices -l`, reads the connection list already maintained by the adb server, returns in milliseconds, and does no network scan.
+- `discover`: local discovery. Returns `connected` (connected devices), `mdns` / `mdns_status` (`adb mdns services`), `lan_neighbors` / `lan_status` (OS ARP/neighbor cache, e.g. Windows `arp -a`, Linux `ip neigh`, macOS `arp -an`; reads local caches only and sends no scan packets to the LAN), and `next_steps` (guidance when nothing is found). `--no-mdns` / `--no-lan` skip the corresponding part.
+- `pair TARGET --code CODE`: calls `adb pair` for Android 11+ wireless debugging (requires adb >= 30). The pairing port and the debug port used later by `connect` are usually different and may change after a reboot or Wi-Fi switch.
+- If no device appears, or ADB is disabled/hidden, follow [DEVICE-SETUP.md](DEVICE-SETUP.md). Do not subnet-scan or guess IPs.
 
-长会话机制：
+Long-session behavior:
 
-- 默认启动持久心跳 shell：`while true; do touch /data/local/tmp/adbkit_hb ...; sleep 15; done`。该路径可通过 `--heartbeat-path` 或 profile 的 `heartbeat_path` 修改（例如某些设备上的看门狗脚本监视固定路径时）；在普通设备上它只是 `/data/local/tmp` 下的临时文件，无副作用。
-- 心跳只用于保持当前 ADB 传输活跃；不会产生额外连接。
-- 命令执行中只有检测到真实传输错误（offline / closed / reset / protocol fault 等）才重连一次；普通业务错误不会重连。
-- 仅当本次运行**自己建立**了网络连接，且未传 `--keep` 时，结束时才 `adb disconnect`；已有连接不会被动断开。
-- `--no-heartbeat` 可关闭心跳；`--keep` 保留本次建立/重连的网络连接。
-- 需要在同一个 Python 进程里连续做多步操作时，建议直接使用 `adbkit_lib` API（见 `AGENTS.md`），只开一个 `AdbClient` 和一个心跳。
+- Starts a persistent heartbeat shell by default: `while true; do touch /data/local/tmp/adbkit_hb ...; sleep 15; done`. Override the path with `--heartbeat-path` or profile `heartbeat_path` (for example when a device-side watchdog script watches a fixed path); on ordinary devices it is a harmless temporary file under `/data/local/tmp`.
+- The heartbeat only keeps the current ADB transport active and opens no extra connections.
+- During command execution, reconnect happens at most once and only on real transport errors (`offline` / `closed` / `reset` / `protocol fault`, etc.); normal command errors do not trigger reconnects.
+- `adb disconnect` runs at exit only when this run created the network connection itself and `--keep` was not passed; existing connections are never disconnected passively.
+- `--no-heartbeat` disables the heartbeat; `--keep` keeps a network connection created/reconnected by this run.
+- For multi-step work in one Python process, use the `adbkit_lib` API directly (see `AGENTS.md`) and share one `AdbClient` plus one heartbeat.
 
-### profiles
+### Profiles
 
-不要把设备信息写进要提交的文件。支持以下位置（按加载顺序，后者覆盖前者）：
+Do not commit device information. Supported locations (load order; later overrides earlier):
 
-1. 用户配置：Windows `%APPDATA%\adbkit\profiles.json`；Linux/macOS `$XDG_CONFIG_HOME/adbkit/profiles.json` 或 `~/.config/adbkit/profiles.json`
-2. 工具包目录 `profiles.json`
-3. 工具包目录 `profiles.local.json`（已 `.gitignore`）
-4. 环境变量 `ADBKIT_PROFILES` 指定的一个或多个 JSON 文件（按 `os.pathsep` 分隔）
+1. User config: Windows `%APPDATA%\adbkit\profiles.json`; Linux/macOS `$XDG_CONFIG_HOME/adbkit/profiles.json` or `~/.config/adbkit/profiles.json`
+2. Toolkit directory `profiles.json`
+3. Toolkit directory `profiles.local.json` (git-ignored)
+4. One or more JSON files listed in `ADBKIT_PROFILES` (separated by `os.pathsep`)
 
-格式示例见 `profiles.example.json`：
+Schema example in `profiles.example.json`:
 
 ```json
 {
@@ -122,62 +138,62 @@ python adbkit.py --serial 192.168.1.50:5555 install .\app.apk --package com.exam
 }
 ```
 
-可用的 profile 字段包括：`serial`、`ip`、`port`、`adb`、`heartbeat_interval`、`heartbeat_path`、`connect_timeout`、`chunk_size`、`hash`、`transfer_mode`、`keep_connection`、`no_heartbeat`、`timeout`、`require_model`、`require_signer`、`forbid_debug`、`max_bytes`、`apksigner`、`aapt`。
+Available profile fields: `serial`, `ip`, `port`, `adb`, `heartbeat_interval`, `heartbeat_path`, `connect_timeout`, `chunk_size`, `hash`, `transfer_mode`, `keep_connection`, `no_heartbeat`, `timeout`, `require_model`, `require_signer`, `forbid_debug`, `max_bytes`, `apksigner`, `aapt`.
 
-如果 profile 文件里定义了名为 `default` 的 profile，它会作为公共默认配置：未指定 `--profile` 时直接使用 `default`；指定其他 profile 时会先合并 `default`，再用该 profile 覆盖。因此可以把本机 `adb`/`apksigner`/`aapt` 路径、默认心跳参数放在本地 `profiles.local.json` 的 `default` 中，把设备地址放在各个设备 profile 中。
+If a profile named `default` exists, it is used when no `--profile` is given and merged as the base into every other profile before applying that profile's overrides. Keep machine-local `adb`/`apksigner`/`aapt` paths and default heartbeat settings in `profiles.local.json` under `default`, and per-device addresses in individual profiles.
 
-### 设备未出现 / ADB 未开启
+### Device not listed / ADB not enabled
 
-完整排查与操作步骤见 [DEVICE-SETUP.md](DEVICE-SETUP.md)，要点：
+See [DEVICE-SETUP.md](DEVICE-SETUP.md) for the full troubleshooting flow and procedures. Key points:
 
-1. **USB**：开启开发者选项和 USB 调试，并在设备上允许 RSA 授权弹窗。
-2. **老式网络 ADB**：设备与电脑同一局域网、路由器未开 AP 隔离；设备端开启网络 ADB 后 `connect <IP>:5555`。被拒绝说明设备端 5555 没监听，不是 IP 问题。
-3. **Android 11+ 无线调试**：开启无线调试 → 用配对码 `pair <IP>:<配对端口> --code <码>` → 再 `connect <IP>:<调试端口>`。
-4. **ADB 被隐藏 / 没有 USB 数据口**：可用 U 盘安装可信的 ADB 开启器 APK（如 `code-ant/z7x-adb`，通过设置 `service.adb.tcp.port`/`persist.adb.tcp.port` 并 `ctl.start adbd` 拉起网络 ADB）。老设备常需 `minSdk <= 设备 API`、v1 签名、非空资源表；是否成功取决于 ROM 是否允许安装第三方 APK、写系统属性以及 SELinux 策略。ADBHelper、android-tv-developer-enabler 只是打开开发者选项的快捷入口，本身不开启网络 ADB；SimpleSSHD 是通用 SSH 兜底，不是 ADB。细节、风险和给 AI 的引导规则都在 [DEVICE-SETUP.md](DEVICE-SETUP.md)。
+1. **USB**: enable Developer options and USB debugging, then accept the RSA authorization prompt on the device.
+2. **Legacy network ADB**: device and PC on the same LAN, router AP/client isolation off; enable network ADB on the device, then `connect <IP>:5555`. "Connection refused" means nothing is listening on 5555 on the device, not a wrong IP.
+3. **Android 11+ wireless debugging**: enable Wireless debugging → `pair <IP>:<pairing-port> --code <code>` → `connect <IP>:<debug-port>`.
+4. **ADB hidden / no USB data port**: you can sideload a trusted ADB-enabler APK from a USB drive (for example `code-ant/z7x-adb`, which sets `service.adb.tcp.port`/`persist.adb.tcp.port` and runs `ctl.start adbd`). Old devices often require `minSdk <= device API`, v1 signing, and a non-empty resource table; success depends on whether the ROM allows third-party APK installs, system property writes, and your SELinux policy. ADBHelper and android-tv-developer-enabler are only shortcuts to the Developer options screen and do not enable network ADB themselves; SimpleSSHD is a generic SSH fallback, not ADB. Details, risks, and AI-agent guidance are in [DEVICE-SETUP.md](DEVICE-SETUP.md).
 
-### 兼容性：老设备优先，新设备也可用
+### Compatibility: legacy-first, newer devices supported
 
-- **老设备 / 老 ROM 是主要目标**（例如 Android 5.1 / API 22 的国产投影仪、机顶盒）：验证过 `push` 大文件失败自动回退分块 `exec-in` 并校验大小/哈希；哈希优先 `md5sum`/`md5`，没有 `sha256sum` 也能工作；`install` 通过 `codePath/base.apk` MD5、`lastUpdateTime` 和 `pm install` 输出验证。旧 ROM 建议显式 `--transfer-mode chunked`。
-- **新设备（Android 11+ 等）**：`status` / `shell` / `logcat` / `screenshot` / `metrics` / `push` / `pull` / `write` / `install` 等核心命令均使用标准 ADB 接口，可正常使用；`push`/`pull` 会优先原生方式。主要差异是网络连接改为无线调试，需要 `pair` + 随机端口 `connect`（见上）。非 root 新设备上安装后的 `/data/app/.../base.apk` 可能无法被 shell 读取哈希，此时 `install` 会给出警告并回退到 `Success` + `dumpsys package` + `lastUpdateTime` 验证（查看 `verified_by` / `warnings`）。
-- 详细对照见 [DEVICE-SETUP.md](DEVICE-SETUP.md) 第 7 节。
+- **Legacy devices / old ROMs are the primary target** (verified on an Android 5.1 / API 22 projector; also relevant to old TV boxes): large `push` failures fall back to chunked `exec-in` with size/hash verification; hashing prefers `md5sum`/`md5` and works without `sha256sum`; `install` verifies via `codePath/base.apk` MD5, `lastUpdateTime`, and `pm install` output. Explicit `--transfer-mode chunked` is recommended on old ROMs.
+- **Newer devices (Android 11+ etc.)**: core commands (`status` / `shell` / `logcat` / `screenshot` / `metrics` / `push` / `pull` / `write` / `install`) use standard ADB interfaces; `push`/`pull` prefer native transfers. The main difference is wireless connectivity: use `pair` + `connect` on the random debug port (see above). On non-root newer devices, the installed `/data/app/.../base.apk` may be unreadable to `shell`, so `install` warns and falls back to `Success` + `dumpsys package` + `lastUpdateTime` verification (check `verified_by` / `warnings`).
+- See section 7 of [DEVICE-SETUP.md](DEVICE-SETUP.md) for the full comparison table.
 
-### 传输命令
+### Transfer commands
 
-- `push LOCAL REMOTE`：默认 `--transfer-mode auto`，先尝试原生 `adb push`，失败或校验不通过则回退分块写入；`chunked` 只走分块写入，`native` 只走原生 `adb push`。
-- 分块写入默认 `--chunk-size 122880`（120 KiB，旧 ROM 上验证安全的值），每块通过 `adb exec-in sh -c "cat >> ..."` 追加，先预创建/截断远端文件。
-- 校验：`ls -l` 读取远端大小 + 设备端 `md5sum`/`md5`（或 `sha256sum`/`sha256`，由 `--hash` 选择）比对。若设备没有可用哈希工具，会给出警告并只保留大小校验（`hash_available=false`、`hash_verified=false`、`verified=true`）。
-- `pull REMOTE LOCAL`：优先原生 `adb pull`，失败回退 `exec-out cat`；校验远端大小，`--verify-hash` 额外校验 `--hash` 算法。
-- `write REMOTE --content TEXT | --file PATH`：用 `cat >>` 分块**原地写入**并截断原文件，保留已有文件的属主/权限；这是为“替换配置/文件但保留 owner/mode”设计的。它**不是原子替换**，重要文件建议先 `pull` 备份；路径不存在时会创建新文件。
-- 所有传输结果都在 `result` 中包含 `mode_used`、`bytes`、`chunks`、`verified`、`size_verified`、`hash_verified`、`hash_available`、`remote_hash`、`local_hash`、`warnings`。
+- `push LOCAL REMOTE`: default `--transfer-mode auto` tries native `adb push` first, then falls back to chunked writes if it fails or verification fails; `chunked` uses only chunked writes; `native` uses only native `adb push`.
+- Chunked writes default to `--chunk-size 122880` (120 KiB, a value verified safe on old ROMs). Each chunk is appended via `adb exec-in sh -c "cat >> ..."`, with the remote file pre-created/truncated first.
+- Verification: remote size from `ls -l` plus device-side `md5sum`/`md5` (or `sha256sum`/`sha256`, selected by `--hash`). If the device has no usable hash tool, a warning is emitted and only size verification is kept (`hash_available=false`, `hash_verified=false`, `verified=true`).
+- `pull REMOTE LOCAL`: prefers native `adb pull`, falls back to `exec-out cat`; verifies remote size, and `--verify-hash` additionally verifies the `--hash` algorithm.
+- `write REMOTE --content TEXT | --file PATH`: chunked in-place write via `cat >>` that truncates the existing file while preserving owner/mode; designed for replacing config/files while keeping owner/mode. It is not atomic; `pull` important files as a backup first. Creates a new file if the path does not exist.
+- All transfer results include `mode_used`, `bytes`, `chunks`, `verified`, `size_verified`, `hash_verified`, `hash_available`, `remote_hash`, `local_hash`, and `warnings` in `result`.
 
-### 安装命令
+### Install command
 
-`install APK [--package PKG]` 流程：
+`install APK [--package PKG]` flow:
 
-1. 本地解析 APK（`md5`、`sha256`、aapt/aapt2 的包名/版本/minSdk/targetSdk）
-2. 读取 `apksigner` 证书；若给了 `--require-signer`，不匹配立即失败，**不会碰设备**；`--forbid-debug` 拒绝 `CN=Android Debug`
-3. 设备预检（型号、SDK、ABI、root、`/data` 空间）；`--require-model` 不匹配立即失败
-4. 读取安装前 `dumpsys package` 信息（若已安装）
-5. 上传到 `/data/local/tmp/adbkit-install-<runid>.apk`（使用与 push 相同的校验传输）
-6. 执行 `pm install -r <remote>`（保留数据，不清除、不强行停止应用）
-7. 轮询 `dumpsys package`：优先比对 `codePath/base.apk` 的 MD5（失败时用 `pm path` 回退）；若设备无 MD5 工具，则结合 `Success` 输出、`codePath` 和变化的 `lastUpdateTime` 判定；最后尝试 `lastUpdateTime` 变化
-8. 无论成功失败，`finally` 中清理 `/data/local/tmp/adbkit-install-<runid>.apk`
+1. Inspect the APK locally (`md5`, `sha256`, package/version/minSdk/targetSdk from aapt/aapt2)
+2. Read `apksigner` signers; if `--require-signer` is given, a mismatch fails immediately without touching the device; `--forbid-debug` rejects `CN=Android Debug`
+3. Device preflight (model, SDK, ABI, root, `/data` space); `--require-model` mismatch fails immediately
+4. Read pre-install `dumpsys package` info (if already installed)
+5. Upload to `/data/local/tmp/adbkit-install-<runid>.apk` (using the same verified transfer as push)
+6. Run `pm install -r <remote>` (keeps data, does not clear data or force-stop the app)
+7. Poll `dumpsys package`: prefer comparing `codePath/base.apk` MD5 (falls back to `pm path` when needed); if the device has no MD5 tool, combine `Success` output, `codePath`, and a changed `lastUpdateTime`; finally try `lastUpdateTime` change
+8. Always clean up `/data/local/tmp/adbkit-install-<runid>.apk` in `finally`, whether it succeeds or fails
 
-`--dry-run` 只做 1–4 步（严格只读），适合先检查包名、版本、签名、机型和空间。
+`--dry-run` performs steps 1–4 only and is read-only. Use it first to check package name, version, signer, model, and free space.
 
-注意：`--require-signer` 要求能找到 `apksigner`；如果没装 build-tools 或找不到，会报 `signer_required`，而不是跳过校验。没有传 `--require-signer` 时，找不到 `apksigner` 只会在 `warnings` 中提示。
+Note: `--require-signer` requires `apksigner` to be available; if build-tools are missing or `apksigner` cannot be found, the command fails with `signer_required` instead of skipping verification. Without `--require-signer`, a missing `apksigner` is reported only in `warnings`.
 
-### 其他命令
+### Other commands
 
-- `status [--package PKG]`：设备型号/厂商/SDK/版本/ABI/显示 ID/时区/uptime/root，可附带包信息。
-- `metrics [--package PKG]`：uptime、loadavg、内存、`/data` 容量、电池、温度；可附带 `dumpsys meminfo` 摘录。
-- `shell COMMAND`：执行设备 shell 命令；`returncode` 保留在 `result` 中，传输/超时错误才使命令失败。
-- `logcat`：默认 `logcat -d -v time` 快照；`--duration N` 用设备端后台 `logcat` + `sleep N` + `kill` 定时采样；`--grep` 宿主端正则过滤，`--max-lines` 只截取返回文本（`lines_total` 反映过滤后总数），`--out` 保存全部过滤后文本。
-- `screenshot PATH`：优先设备端 `screencap -p` 到临时文件再 `pull`，失败回退 `exec-out screencap -p`；用 PNG 签名/IHDR 校验并返回宽高；结束时清理设备临时 PNG。
+- `status [--package PKG]`: device model/manufacturer/SDK/release/ABI/display ID/timezone/uptime/root, optionally with package info.
+- `metrics [--package PKG]`: uptime, loadavg, memory, `/data` capacity, battery, temperature; optionally includes a `dumpsys meminfo` excerpt.
+- `shell COMMAND`: run a device shell command; `returncode` is preserved in `result`, and only transport/timeout errors fail the command.
+- `logcat`: `logcat -d -v time` snapshot by default; `--duration N` uses device-side background `logcat` + `sleep N` + `kill` for timing; `--grep` filters with a host-side regex; `--max-lines` limits returned text (`lines_total` reflects the total after filtering); `--out` saves the full filtered text.
+- `screenshot PATH`: prefers device-side `screencap -p` to a temp file then `pull`, falls back to `exec-out screencap -p`; validates PNG signature/IHDR and returns width/height; cleans up the device temp PNG on exit.
 
-## JSON 契约与退出码
+## JSON contract and exit codes
 
-所有命令在 `--json` 下输出一个 JSON 信封：
+All commands emit one JSON envelope with `--json`:
 
 ```json
 {
@@ -200,7 +216,7 @@ python adbkit.py --serial 192.168.1.50:5555 install .\app.apk --package com.exam
 }
 ```
 
-失败时：
+On failure:
 
 ```json
 {
@@ -214,67 +230,70 @@ python adbkit.py --serial 192.168.1.50:5555 install .\app.apk --package com.exam
 }
 ```
 
-退出码：
+Exit codes:
 
-- `0`：成功
-- `1`：运行期错误（设备、传输、安装、校验、超时等）
-- `2`：用法错误（参数/子命令错误、未知 profile、缺少必要参数）
+- `0`: success
+- `1`: runtime error (device, transfer, install, verification, timeout, etc.)
+- `2`: usage error (bad arguments/subcommand, unknown profile, missing required argument)
 
-`device.heartbeat` 表示本次会话是否成功启动过持久心跳 shell。`device.serial` 为 `null`（顶层为 `null`）时代表没有建立会话（如 `devices`/`connect` 命令）。
+`device.heartbeat` indicates whether a persistent heartbeat shell was successfully started for this session. `device.serial` is `null` (top-level `null`) when no session was established (for example `devices` / `connect`).
 
-## 常见错误与排查
+## Common errors and troubleshooting
 
-| 错误 type | 含义 / 处理 |
+| Error type | Meaning / handling |
 | --- | --- |
-| `adb_not_found` | 找不到 adb：传 `--adb PATH` 或设置 `ADBKIT_ADB` / `ANDROID_HOME` |
-| `multiple_devices` | 同时连接多个设备：用 `--serial` 或 profile 指定 |
-| `device_not_found` / `device_not_ready` | 目标不在线；先跑 `discover --json`，检查网络 ADB/USB 授权；按 [DEVICE-SETUP.md](DEVICE-SETUP.md) 排查 |
-| `device_unauthorized` | 需要在设备上确认 USB 调试授权 |
-| `connect_failed` | `adb connect` 后设备未就绪；检查 IP/端口、设备端网络 ADB 是否真的在监听 |
-| `pair_failed` / `pair_timeout` | 无线调试配对失败：核对配对码/配对端口、保持配对弹窗打开、确认 adb >= 30 |
-| `signer_required` / `signer_mismatch` | 找不到 `apksigner` 或签名与 `--require-signer` 不一致；先 `--dry-run` 查看 `signers` |
-| `debug_signer` | `--forbid-debug` 拒绝了 Android Debug 证书 |
-| `model_mismatch` | `--require-model` 与设备 `ro.product.model` 不一致 |
-| `verify_failed` | 传输或安装校验失败；看 `result` 中的 `remote_bytes`/`remote_hash`/`local_hash`/`package_after` |
-| `transfer_failed` | 分块/原生传输失败；旧 ROM 建议 `--transfer-mode chunked` |
+| `adb_not_found` | adb not found: pass `--adb PATH` or set `ADBKIT_ADB` / `ANDROID_HOME` |
+| `multiple_devices` | Multiple devices connected: select one with `--serial` or a profile |
+| `device_not_found` / `device_not_ready` | Target is offline; run `discover --json` first and check network ADB / USB authorization; follow [DEVICE-SETUP.md](DEVICE-SETUP.md) |
+| `device_unauthorized` | Accept the USB debugging authorization prompt on the device |
+| `connect_failed` | Device not ready after `adb connect`; check IP/port and whether network ADB is actually listening on the device |
+| `pair_failed` / `pair_timeout` | Wireless debugging pairing failed: check the pairing code/port, keep the pairing dialog open, and confirm adb >= 30 |
+| `signer_required` / `signer_mismatch` | `apksigner` not found or signer does not match `--require-signer`; run `--dry-run` to inspect `signers` first |
+| `debug_signer` | `--forbid-debug` rejected an Android Debug certificate |
+| `model_mismatch` | `--require-model` does not match the device `ro.product.model` |
+| `verify_failed` | Transfer or install verification failed; inspect `remote_bytes`/`remote_hash`/`local_hash`/`package_after` in `result` |
+| `transfer_failed` | Chunked/native transfer failed; try `--transfer-mode chunked` on old ROMs |
 
-## 安全与边界
+## Safety and boundaries
 
-- 不要提交 `profiles.local.json`、`profiles.json` 或包含密钥/内网信息的配置；`.gitignore` 已忽略它们。
-- `shell` 和 `write` 可以修改设备；对系统文件/配置修改前先用 `pull` 备份，并确认目标路径。
-- `install` 默认保留数据（`pm install -r`），不会执行 `pm clear` 或强制停止应用。
-- `push`/`pull` 使用 `sh_quote` 处理 POSIX 单引号，避免路径中的空格/引号注入；设备端命令仍应只接受可信输入。
-- 本工具包不包含任何私有仓库代码或签名私钥。
+- Do not commit `profiles.local.json`, `profiles.json`, or configs containing secrets/LAN information; `.gitignore` ignores them.
+- `shell` and `write` can modify the device; back up system files/configs with `pull` and confirm target paths before changing them.
+- `install` keeps data by default (`pm install -r`) and never runs `pm clear` or force-stops the app.
+- `push`/`pull` use `sh_quote` for POSIX single-quoting to avoid path injection via spaces/quotes; still only pass trusted input to device-side commands.
+- This toolkit contains no private repository code or signing keys.
 
-## 单元测试
+## Unit tests
 
 ```powershell
 python -m unittest discover -s tests -v
 ```
 
-测试覆盖：shell 引号、adb devices / md5 / sha256 / package / PNG / metrics / mDNS / ARP 邻居解析、分块传输与校验、原生回退、损坏检测、安装门禁与校验、设备发现、无线配对参数、profile 合并、CLI JSON/退出码。CI 配置见 `.github/workflows/tests.yml`。
+Coverage: shell quoting, adb devices / md5 / sha256 / package / PNG / metrics / mDNS / ARP neighbor parsing, chunked transfer and verification, native fallback, corruption detection, install gates and verification, device discovery, wireless pairing arguments, profile merging, CLI JSON/exit codes. CI is defined in `.github/workflows/tests.yml`.
 
-## 许可证
+## License
 
-MIT License，见 [LICENSE](LICENSE)。本项目与 Google/Android 官方无关；`adb` 属于 Android platform-tools。
+MIT License, see [LICENSE](LICENSE). This project is not affiliated with Google/Android; `adb` is part of Android platform-tools.
 
-## 目录结构
+## Repository layout
 
 ```
-adbkit.py                  命令行入口
+adbkit.py                   CLI entry point
 adbkit_lib/
-  adb.py                   adb 进程封装、单传输、重连、心跳
-  transfer.py              分块 push/pull/write 与校验
-  install.py               APK 检查、签名门禁、安装与验证
-  cli.py                   参数解析、命令分发、JSON 信封
-  util.py                  解析/哈希/引号工具
-  errors.py                结构化错误
-tests/test_adbkit.py       标准库 unittest
-profiles.example.json      配置示例（不含真实设备信息）
-AGENTS.md                  给后续 AI 的使用说明书
-SKILL.md                   简洁技能卡片
-DEVICE-SETUP.md            设备发现、ADB 开启（含老设备/隐藏 ADB）与兼容性指南
-LICENSE                    MIT 许可证
-CHANGELOG.md               版本变更记录
-.github/workflows/tests.yml  CI 测试
+  adb.py                     adb process wrapper, single transport, reconnect, heartbeat
+  transfer.py                chunked push/pull/write and verification
+  install.py                 APK inspection, signer gates, install and verification
+  cli.py                     argument parsing, command dispatch, JSON envelope
+  util.py                    parsing/hashing/quoting helpers
+  errors.py                  structured errors
+tests/test_adbkit.py         standard-library unittest suite
+profiles.example.json        profile example (no real device data)
+AGENTS.md                    usage instructions for AI agents
+SKILL.md                     concise skill card
+README.md                    English README (default)
+README.zh-CN.md              Simplified Chinese README
+DEVICE-SETUP.md              device discovery, ADB enablement (including legacy/hidden ADB), compatibility (English)
+DEVICE-SETUP.zh-CN.md        Simplified Chinese translation of DEVICE-SETUP
+LICENSE                      MIT License
+CHANGELOG.md                 version history
+.github/workflows/tests.yml  CI tests
 ```

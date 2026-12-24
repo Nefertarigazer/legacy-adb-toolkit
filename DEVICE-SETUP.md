@@ -1,148 +1,150 @@
-# 设备发现与 ADB 开启指南（含老设备 / 隐藏 ADB）
+# Device discovery and ADB enablement guide
 
-这份文档给人和 AI agent 共用：当 `devices` / `discover` 找不到设备，或设备没有开启 ADB 时，按顺序排查，不要猜 IP，也不要扫描整个网段。
+English | [简体中文](DEVICE-SETUP.zh-CN.md)
 
-## 1. 先做快速发现（不扫端口）
+This guide is for people and AI agents. When `devices` or `discover` cannot find a device, or ADB is not enabled, work through it in order. Do not guess IP addresses, and do not scan the whole subnet.
+
+## 1. Start with fast discovery (no port scan)
 
 ```powershell
-python adbkit.py devices --json    # 等价于 adb devices -l，毫秒级，只看已连接设备
-python adbkit.py discover --json   # 已连接设备 + adb mdns services + 本机 ARP/邻居缓存
+python adbkit.py devices --json    # same as adb devices -l, milliseconds, only connected devices
+python adbkit.py discover --json   # connected devices + adb mdns services + local ARP/neighbor cache
 ```
 
-`discover` 只读取本机已有的邻居缓存和 mDNS 服务列表，**不会对子网或端口做扫描**，通常在 1 秒内返回。结果字段：
+`discover` reads only the local neighbor cache and the mDNS service list. It does **not** scan subnets or ports, and usually returns in under a second. Result fields:
 
-- `connected`：已连接设备（同 `adb devices -l`）
-- `mdns` / `mdns_status`：`adb mdns services` 发现的 `_adb._tcp` / `_adb-tls-connect._tcp` 服务
-- `lan_neighbors` / `lan_status`：本机 ARP/邻居缓存里的 IP、MAC、接口、状态（可能是路由器、手机、电脑、投影仪等，不等于都是 Android 设备）
-- `next_steps`：没有任何发现时给出的下一步提示
+- `connected`: connected devices (same as `adb devices -l`)
+- `mdns` / `mdns_status`: `_adb._tcp` / `_adb-tls-connect._tcp` services found by `adb mdns services`
+- `lan_neighbors` / `lan_status`: IP, MAC, interface, and state entries from the local ARP/neighbor cache. These may be routers, phones, PCs, projectors, and so on; they are not all Android devices.
+- `next_steps`: hints for what to do next when nothing is found
 
-如果目标设备已知在某个 IP，也可以跳过发现，直接：
+If you already know the device's IP, skip discovery and connect directly:
 
 ```powershell
 python adbkit.py connect 192.168.1.50:5555 --json
 ```
 
-## 2. 设备是全新的或能连 USB 数据线
+## 2. New device, or a device with a working USB data connection
 
-1. 打开开发者选项：`设置 → 关于设备/关于手机 → 连续点按“版本号”7 次`（不同厂商路径略有差异；部分电视/盒子在“关于 → 版本号”或“系统信息”里）。
-2. 打开 `USB 调试` / `USB Debugging`，用**能传数据的 USB 线**连电脑。
-3. 设备弹出“允许 USB 调试吗？”时勾选并允许（`unauthorized` 表示还没点允许）。
-4. 再运行：
+1. Enable Developer options: `Settings → About device/About phone → tap "Build number" 7 times`. The path varies by vendor; on some TVs and boxes it lives under "About → Build number" or "System information".
+2. Turn on `USB debugging` and connect the device to the PC with a **USB data cable**.
+3. When the device asks "Allow USB debugging?", tick the box and allow it. `unauthorized` means the prompt has not been accepted yet.
+4. Run:
 
 ```powershell
 python adbkit.py devices --json
 ```
 
-`offline` 通常重新插拔或重启 adb server 后再试；`unauthorized` 在设备上确认授权弹窗。
+`offline` usually clears up after replugging the cable or restarting the adb server. For `unauthorized`, confirm the authorization dialog on the device.
 
-## 3. 老式“网络 ADB”（固定端口，常见 5555）
+## 3. Legacy network ADB (fixed port, usually 5555)
 
-适用于没有可用 USB 数据口、但系统设置里能打开网络 ADB 的设备：
+This applies to devices without a usable USB data port whose system settings expose network ADB:
 
-1. 确认设备与电脑在**同一个局域网**，路由器没有开启 AP 隔离/访客网络隔离。
-2. 在设备设置里打开“网络调试 / ADB over network / 远程调试”（不同 ROM 名称不同）。有些老设备只开了“USB 调试”并不会监听 5555。
-3. 获取设备 IP：路由器后台的 DHCP 客户端列表（按 MAC/名称找）、`discover --json` 的 `lan_neighbors`、或设备 `设置 → 关于 → 状态`。
-4. 连接：
+1. Make sure the device and PC are on the **same LAN** and the router has AP isolation / guest network isolation disabled.
+2. Turn on "Network debugging / ADB over network / Remote debugging" in the device settings. The name differs by ROM. Some old devices do not listen on 5555 just because USB debugging is on.
+3. Find the device IP from the router's DHCP client list (match by MAC or device name), the `lan_neighbors` field of `discover --json`, or `Settings → About → Status` on the device.
+4. Connect:
 
 ```powershell
 python adbkit.py connect 192.168.1.50:5555 --json
 python adbkit.py --serial 192.168.1.50:5555 status --json
 ```
 
-如果 `connect` 被拒绝（connection refused），说明设备端 5555 没有监听，不是 IP 错；继续看第 4 或第 5 节。
+If `connect` is refused, nothing is listening on 5555 on the device; the IP is not necessarily wrong. Continue with section 4 or 5.
 
-## 4. 新设备（Android 11+ 无线调试）
+## 4. Newer devices (Android 11+ wireless debugging)
 
-Android 11 起，网络 ADB 改为“无线调试 + 配对码”，端口是随机的，而且重启/切换 Wi-Fi 后可能变化：
+Since Android 11, network ADB uses wireless debugging with a pairing code and a random port that may change after a reboot or a Wi-Fi switch:
 
-1. 手机/设备：`设置 → 系统 → 开发者选项 → 无线调试`（TV/盒子的入口位置可能不同）。
-2. 打开“无线调试”，点“使用配对码配对设备”，记下屏幕上的 **配对地址:端口** 和 6 位配对码；配对弹窗要保持打开。
-3. 在电脑上配对（需要 platform-tools / adb 30 或更新）：
+1. On the phone/device: `Settings → System → Developer options → Wireless debugging`. On TVs and boxes the entry point may differ.
+2. Turn on Wireless debugging, tap "Pair device with pairing code", and note the **pairing address:port** and 6-digit pairing code shown on screen. Keep the pairing dialog open.
+3. Pair from the PC (requires platform-tools / adb 30 or newer):
 
 ```powershell
 python adbkit.py pair 192.168.1.50:37123 --code 123456 --json
 ```
 
-4. 回到“无线调试”主页面，查看“IP 地址和端口”（调试端口，通常不是配对端口）：
+4. Go back to the Wireless debugging main screen and read the "IP address and port" (the debug port, usually different from the pairing port):
 
 ```powershell
 python adbkit.py connect 192.168.1.50:5555 --json
 ```
 
-说明：
+Notes:
 
-- 配对端口和调试端口不是同一个端口；配对成功后 `connect` 用的是主页面显示的 IP:端口。
-- 需要 adb >= 30；旧 adb 会报 `unknown command pair`，更新 platform-tools 即可。
-- 无线调试在设备重启或切换网络后经常需要重新打开/重新配对。
-- `discover --json` 的 `mdns` 里可能会直接出现 Android 11+ 的 `_adb-tls-connect._tcp.` 服务。
+- The pairing port and debug port are not the same. After pairing, `connect` uses the IP:port shown on the main Wireless debugging screen.
+- Requires adb >= 30. Older adb builds report `unknown command pair`; update platform-tools.
+- Wireless debugging often needs to be re-enabled or re-paired after a device reboot or network change.
+- The `mdns` field of `discover --json` may list the Android 11+ `_adb-tls-connect._tcp.` service directly.
 
-## 5. ADB 被藏起来、没有 USB 数据口，或设置页里没有网络 ADB
+## 5. ADB hidden, no USB data port, or no network ADB toggle in settings
 
-这种情况常见于老国产电视盒子/投影仪：机身只有 USB-A（只能插 U 盘/外设，不能当从设备连电脑），系统设置里没有网络 ADB 开关，或者只有被藏起来的开发者选项。
+This is common on older Chinese TV boxes and projectors: the box only has USB-A ports for flash drives and peripherals (it cannot act as a USB device for a PC), settings has no network ADB switch, or the Developer options entry is hidden.
 
-### 5.1 思路
+### 5.1 The idea
 
-通过 **U 盘安装一个“开启网络 ADB”的 APK**，在设备本地运行它来设置属性并启动/重启 `adbd`，然后电脑通过 Wi-Fi 用 `adb connect IP:5555` 接管。这是一条通用方法，但**是否成功取决于 ROM 是否允许安装第三方 APK、是否允许写入系统属性以及 SELinux 策略**，不是所有设备都保证有效。
+Install an "ADB enabler" APK from a **USB flash drive**, run it on the device to set properties and start/restart `adbd`, then take over from the PC over Wi-Fi with `adb connect IP:5555`. This is a general approach, but **whether it works depends on the ROM allowing third-party APK installs, system property writes, and the SELinux policy**. No enabler is guaranteed to work on every device.
 
-### 5.2 操作步骤
+### 5.2 Steps
 
-1. 在电脑上下载可信来源的 APK（优先开源项目官方 Release），记录并核对 SHA-256。
-2. 准备 **FAT32** U 盘，把 APK 拷到根目录，安全弹出。
-3. U 盘插到设备上，用设备自带的文件管理器/安装器安装 APK；如果提示“未知来源”，需先在设置里允许该来源安装。
-4. 打开该 App，按界面提示操作；有些设备需要重启一次才会监听 5555。
-5. 查看设备的 Wi-Fi IP（路由器 DHCP 列表，或电脑上 `discover --json` 看邻居表），然后：
+1. Download a trusted APK on the PC (prefer official releases from open-source projects) and record its SHA-256.
+2. Prepare a **FAT32** USB flash drive, copy the APK to its root, and eject it safely.
+3. Plug the drive into the device and install the APK with the built-in file manager/installer. If you see "unknown sources", allow that source in settings first.
+4. Open the app and follow its on-screen instructions. Some devices need one reboot before they listen on 5555.
+5. Find the device's Wi-Fi IP (router DHCP list, or the neighbor table in `discover --json` on the PC), then:
 
 ```powershell
-python adbkit.py connect <设备IP>:5555 --json
+python adbkit.py connect <device-ip>:5555 --json
 ```
 
-6. 验证成功后再进行后续操作；不需要远程调试时可关闭/卸载相关 App。
+6. Once it works, continue with your task. Turn off or uninstall the enabler when remote debugging is no longer needed.
 
-### 5.3 常见 App 的真实作用与限制
+### 5.3 What common apps actually do, and their limits
 
-| 类型 / 例子 | 作用 | 限制 / 注意 |
+| Type / examples | What it does | Limits and notes |
 | --- | --- | --- |
-| 开发者选项快捷入口：ADBHelper（`com.adbhelper.app`）、android-tv-developer-enabler（BuddhaYi） | 只是用系统设置 Intent 打开隐藏的“开发者选项/应用开发设置”页面 | **本身不会开启网络 ADB**。如果设备只是缺开发者选项入口有用；如果 USB 调试开了但 5555 仍拒绝，它们解决不了问题 |
-| 网络 ADB 开启器：`code-ant/z7x-adb`（开源） | 通过设备端 `setprop` 设置 `service.adb.tcp.port`、`persist.adb.tcp.port`、`persist.sys.usb.config`、`sys.usb.config`，并执行 `ctl.start adbd`；带开机广播重试 | 需要 ROM 允许安装 APK、允许写这些属性并允许 `ctl.start adbd`（很多设备需 SELinux Permissive 或厂商放行，普通 Enforcing 零售机可能无效）。运行后 `adbd` 旧进程可能不立刻监听 5555，通常需要重启设备（`persist.adb.tcp.port` 会持久化）。端口 5555 会持续对局域网开放，存在安全风险，用完应关闭 |
-| SSH 兜底：SimpleSSHD（开源，通用） | 在设备上起一个标准 SSH 服务（默认 2222），可用来执行命令/传文件 | **不是 ADB**，不能替代 adb 协议；需要 SSH 客户端和认证（一次性密码或 authorized_keys）；它是前台服务，必须在其界面点 STOP 才会停止监听 |
+| Developer options shortcuts: ADBHelper (`com.adbhelper.app`), android-tv-developer-enabler (BuddhaYi) | Opens the hidden Developer options / application development settings screen through a system settings Intent | **Does not enable network ADB by itself.** Useful if the device only lacks the Developer options entry; it cannot help if USB debugging is on but 5555 still refuses connections |
+| Network ADB enabler: `code-ant/z7x-adb` (open source) | Sets `service.adb.tcp.port`, `persist.adb.tcp.port`, `persist.sys.usb.config`, and `sys.usb.config` via device-side `setprop`, and runs `ctl.start adbd`; retries on boot broadcast | Needs the ROM to allow APK installs, these property writes, and `ctl.start adbd` (many devices need SELinux Permissive or vendor allowances; stock Enforcing retail ROMs may reject it). The old `adbd` process may not listen on 5555 immediately; a reboot is usually needed (`persist.adb.tcp.port` persists across reboots). Port 5555 stays open on the LAN, which is a security risk; turn it off when done |
+| SSH fallback: SimpleSSHD (open source, general purpose) | Runs a standard SSH server on the device (default port 2222) for running commands and transferring files | **Not ADB**, and cannot replace the adb protocol. Needs an SSH client and authentication (one-time password or authorized_keys). It is a foreground service; it stops listening only when you tap STOP in its UI |
 
-老设备额外坑（以 Android 5.1 / API 22 为例）：
+Extra pitfalls on old devices (using Android 5.1 / API 22 as an example):
 
-- **minSdk 太高装不上**：如果 APK 的 `minSdk` 是 26，老系统安装器会报“解析包时出现问题/解析失败”；需要能从源码重新编译成 `minSdk 21`（或 ≤ 设备 API）的版本。
-- **签名方案**：Android 7.0（API 24）之前只认 v1（JAR）签名；只带 v2/v3 的 APK 可能安装失败，需要补 v1 签名。
-- **安装器挑剔**：部分国产老 ROM 会拒绝资源表为空或缺少 icon/label 资源的 APK；重新编译时补上 `app_name` 和图标资源即可。
-- **属性写入失败**：如果 `setprop` 或 `ctl.start adbd` 被 SELinux/厂商拒绝，App 可能显示“属性已设置”但 5555 仍不监听；先用重启验证，仍不行就说明 ROM 限制，不要反复硬试。
-- **重启生效**：`persist.adb.tcp.port=5555` 写入后通常要重启设备，`adbd` 启动时才会绑定 5555。
-- **安全**：网络 ADB 一旦开启，同一局域网内任何能连上 5555 的主机都可以尝试 ADB 调试（仍需确认 RSA 授权）；只在自己可信网络使用，调试完关闭/清理。
+- **minSdk too high**: if an APK has `minSdk` 26, the old system installer fails with "There was a problem parsing the package". Rebuild it from source with `minSdk 21` (or no higher than the device API).
+- **Signing scheme**: Android versions before 7.0 (API 24) only accept v1 (JAR) signatures. APKs signed only with v2/v3 may fail to install; add a v1 signature when rebuilding.
+- **Picky installers**: some old vendor ROMs reject APKs with an empty resource table or missing icon/label resources. Add an `app_name` string and icon resources when rebuilding.
+- **Property writes rejected**: if SELinux or the vendor blocks `setprop` or `ctl.start adbd`, the app may show "properties set" while nothing listens on 5555. Test with a reboot first; if it still does not listen, the ROM is blocking it. Do not keep retrying blindly.
+- **Reboot to apply**: after writing `persist.adb.tcp.port=5555`, the device usually needs a reboot so `adbd` binds to 5555 at startup.
+- **Security**: once network ADB is on, any host on the same LAN that can reach port 5555 can attempt ADB debugging (RSA approval is still required). Use it only on trusted networks and turn it off afterwards.
 
-### 5.4 安全与边界
+### 5.4 Safety and boundaries
 
-- 只在**自己的设备**上使用；不要安装来源不明的 APK；下载后核对官方 SHA-256 并尽量检查权限/行为。
-- U 盘安装第三方 APK 需要用户明确同意；不要为了绕过系统限制去尝试提权、漏洞利用或刷机。
-- 不要凭记忆猜厂商工程菜单/工厂模式密码；不同型号不同，猜错可能改坏设置。让用户提供型号和设置页截图，再按官方资料处理。
-- 无法安装第三方 APK、无法写入属性、且没有 USB 数据口的设备，可能只能走厂商工具/售后或拆机 UART，不要承诺一定能远程开启。
+- Use this only on **your own devices**. Do not install APKs from unknown sources; compare the official SHA-256 after downloading and review permissions/behavior where you can.
+- Installing third-party APKs from a USB drive requires explicit user consent. Do not try privilege escalation, exploits, or flashing to bypass system restrictions.
+- Do not guess vendor engineering-menu or factory-mode passwords from memory. They differ by model, and a wrong guess can break settings. Ask the user for the model and a screenshot of the settings page, then check official documentation.
+- If the device accepts no third-party APKs, rejects property writes, and has no USB data port, the remaining options may be vendor tools, after-sales service, or UART access. Do not promise that hidden ADB can always be enabled remotely.
 
-## 6. 给 AI agent 的引导规则
+## 6. Guidance rules for AI agents
 
-当用户说“连接我的设备/调试某台设备”，而 `devices` 没有列出设备时：
+When a user says "connect my device" or "debug this device" and `devices` does not list it:
 
-1. 先运行 `python adbkit.py discover --json`，读取 `connected`、`mdns`、`lan_neighbors`、`next_steps`。
-2. **不要扫描网段或 5555 端口**，不要乱猜设备 IP，不要把邻居表里的所有主机都当成手机/电视。
-3. 向用户确认最少信息：设备类型/型号、Android 版本、是否能插 USB 数据线、设置里有没有开发者选项/无线调试、是否同一 Wi-Fi。
-4. 按顺序引导：USB 调试授权 → 网络 ADB（老设备）→ 无线调试配对（Android 11+）→ U 盘安装开启器（仅在用户同意并理解风险时）→ SSH/厂商工具兜底。
-5. 解释每一步的风险：允许未知来源安装、网络 ADB 暴露端口、持久化属性；完成调试后建议关闭。
-6. 不能用“肯定可以”承诺隐藏 ADB 一定能在某台设备上拉起；把实测结果和失败原因说清楚。
+1. Run `python adbkit.py discover --json` first and read `connected`, `mdns`, `lan_neighbors`, and `next_steps`.
+2. **Do not scan subnets or port 5555**, do not guess device IPs, and do not treat every host in the neighbor table as a phone or TV.
+3. Ask the user for the minimum facts: device type/model, Android version, whether a USB data cable/port is available, whether Developer options / Wireless debugging are visible in settings, and whether the device is on the same Wi-Fi.
+4. Guide in this order: USB debugging authorization → network ADB (legacy) → wireless debugging pairing (Android 11+) → USB-drive enabler install (only with user consent and understanding of risks) → SSH/vendor tools as a fallback.
+5. Explain the risk at each step: allowing unknown sources, exposing a network ADB port, persistent properties. Suggest turning them off when debugging is done.
+6. Never promise that hidden ADB can definitely be brought up on a specific device. Report actual results and failures honestly.
 
-## 7. 兼容性速查
+## 7. Compatibility quick reference
 
-| 能力 | 老设备（如 Android 5.1 / API 22） | 新设备（Android 11+ 等） |
+| Capability | Legacy devices (e.g. Android 5.1 / API 22) | Newer devices (Android 11+ etc.) |
 | --- | --- | --- |
-| `devices` / `discover` | `adb devices -l` 可用；mDNS 可能为空；邻居表可用 | 可用；无线调试可能出现在 mDNS |
-| USB 调试 | 可用（需能连 USB 数据线） | 可用 |
-| 网络 ADB | 支持固定端口 5555（需设备端开启） | 改为无线调试：`pair` + `connect` 随机端口，通常需要重新配对 |
-| `shell` / `screenshot` / `logcat` / `metrics` | 可用；个别命令依赖旧版 busybox/toolbox | 可用；`logcat -v time` 等输出可能略有差异 |
-| `push` / `pull` / `write` | `adb push` 大文件可能 EOF，工具自动回退分块 `exec-in` 并校验；优先 `--transfer-mode chunked` | 原生 `adb push`/`pull` 一般稳定，自动优先原生；系统 `/data/app` 可能无权限读哈希，但传 `/data/local/tmp`、`/sdcard` 没问题 |
-| 哈希校验 | 可能只有 `md5` 或 `md5sum`，没有 `sha256sum`；都没有则退化为大小校验并警告 | 通常有 `md5sum`/`sha256sum`；非 root 安装后 `/data/app/.../base.apk` 可能不可读，回退用 `Success` + `dumpsys package` + `lastUpdateTime` 验证 |
-| `install` | 已验证可用；注意 APK 的 minSdk、v1 签名、系统安装器限制 | 可用；注意 APK 需适配新系统 targetSdk/权限；安装校验可能只用 dumpsys 回退 |
+| `devices` / `discover` | `adb devices -l` works; mDNS may be empty; neighbor cache works | Works; wireless debugging may appear in mDNS |
+| USB debugging | Works (requires a USB data cable) | Works |
+| Network ADB | Fixed port 5555 (must be enabled on the device) | Wireless debugging: `pair` + `connect` on a random port; usually needs re-pairing after reboot |
+| `shell` / `screenshot` / `logcat` / `metrics` | Works; some commands depend on the old busybox/toolbox | Works; `logcat -v time` and similar output may differ slightly |
+| `push` / `pull` / `write` | Large `adb push` operations may hit EOF; the toolkit falls back to chunked `exec-in` with verification; prefer `--transfer-mode chunked` | Native `adb push`/`pull` is usually stable and preferred. System `/data/app` may be unreadable for hashing, but `/data/local/tmp` and `/sdcard` work |
+| Hash verification | May only have `md5` or `md5sum`, with no `sha256sum`; otherwise falls back to size verification with a warning | Usually has `md5sum`/`sha256sum`; after a non-root install, `/data/app/.../base.apk` may be unreadable, so verification falls back to `Success` + `dumpsys package` + `lastUpdateTime` |
+| `install` | Verified working; watch APK minSdk, v1 signing, and vendor installer limits | Works in principle; APKs must target the newer system/permissions; install verification may fall back to dumpsys |
 
-结论：项目的重点仍然是**老设备/老 ROM 的可靠调试**（这也是大多数通用 ADB 工具照顾不到的场景）；同时通过 `pair`、mDNS 发现和安装校验回退，新设备也能正常使用。
+Bottom line: the project's focus is **reliable debugging of legacy devices and old ROMs**, the area most general-purpose ADB tools overlook. Newer devices also work through `pair`, mDNS discovery, and install-verification fallbacks.

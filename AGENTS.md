@@ -46,7 +46,7 @@ Notes:
 
 ## When no device is found (AI guidance)
 
-Do **not** brute-force scan ports or subnets. Use this order and read `DEVICE-SETUP.md` for details before guiding the user:
+Do **not** brute-force scan ports or subnets. Use this order and read `DEVICE-SETUP.md` (or `DEVICE-SETUP.zh-CN.md` for Chinese readers) for details before guiding the user:
 
 1. Run `discover --json` and inspect `connected`, `mdns`, `lan_neighbors`, `next_steps`.
 2. Ask the user for the minimum facts: device type/model, Android version, whether a USB **data** cable/port exists, whether Developer options / Wireless debugging are visible, and whether PC and device are on the same Wi-Fi.
