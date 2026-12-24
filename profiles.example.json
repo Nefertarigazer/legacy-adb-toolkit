@@ -1,0 +1,16 @@
+{
+  "profiles": {
+    "example-network": {
+      "ip": "192.168.1.50",
+      "port": 5555,
+      "heartbeat_interval": 15,
+      "chunk_size": 122880,
+      "transfer_mode": "chunked",
+      "keep_connection": false
+    },
+    "usb-phone": {
+      "serial": "0123456789ABCDEF",
+      "transfer_mode": "native"
+    }
+  }
+}
